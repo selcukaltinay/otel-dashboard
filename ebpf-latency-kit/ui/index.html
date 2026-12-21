@@ -1,0 +1,731 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Broker gecikme haritası</title>
+<meta name="claude:search" content="DDS benzeri yayın-abone sisteminde düğümler, yerel yazıcı ve okuyucu brokerlar ve yüzlerce uygulama arasındaki veri iletim gecikmelerini gösteren interaktif harita. p50, p90, p99, p99.9 ve en yüksek gecikme gibi kuyruk metrikleri, histogram, düğüm ve uygulama arama, en kötü akışlar tablosu içerir. Mesajlar kendi gecikmelerine göre yavaş ya da hızlı akan parçacıklarla çizilir. Ara katman gözlem paneli, tail latency izleme ekranı.">
+<style>
+:root{color-scheme:dark;--bg:#0a2540;--deep:#071b30;--ink:#f4f8ff;--mute:#9db4cf;--sky:#8fd3ff;--pink:#ff5c8a;--line:rgba(143,211,255,.18);--card:rgba(255,255,255,.04)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Hanken Grotesk",system-ui,sans-serif;overflow-x:clip}
+pre,.scroll{overflow-x:auto}code{overflow-wrap:anywhere}
+.wrap{max-width:1240px;margin:0 auto;padding:0 20px}
+h1,h2{font-weight:300;line-height:1.05;margin:0}
+h2{font-size:clamp(26px,4vw,36px)}
+button,input,select,textarea{font:inherit;color:inherit}
+button{min-height:44px;padding:0 16px;border-radius:10px;border:1px solid var(--line);background:rgba(143,211,255,.08);cursor:pointer}
+button:hover{background:rgba(143,211,255,.16)}
+button.on{background:var(--sky);color:#0a2540;border-color:var(--sky);font-weight:600}
+input[type=search],input[type=text]{min-height:44px;font-size:16px;background:var(--deep);border:1px solid var(--line);border-radius:10px;padding:0 14px;width:100%}
+:focus-visible{outline:2px solid var(--sky);outline-offset:2px}
+.small{font-size:13px;color:var(--mute)}
+.num{font-variant-numeric:tabular-nums}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+header{padding:28px 0 14px}
+header h1{font-size:clamp(34px,5.5vw,52px)}
+header p{margin:8px 0 0;color:var(--mute);max-width:66ch}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:1px;background:var(--line);border-radius:14px;overflow:hidden;margin-top:20px}
+.kpi{background:var(--bg);padding:14px 16px}
+.kpi b{display:block;font-size:clamp(26px,3.4vw,34px);font-weight:300;line-height:1.1;font-variant-numeric:tabular-nums}
+.kpi b small{font-size:15px;color:var(--mute)}
+.kpi span{font-size:13px;color:var(--mute)}
+.kpi.hot b{color:var(--pink)}
+</style>
+<header class="wrap">
+  <h1>Broker gecikme haritası</h1>
+  <p>DataWriter'lar kendi düğümündeki yazıcı broker'a yayınlar. Mesaj, hedef düğümdeki okuyucu broker'dan DataReader'a teslim edilir. Her parçacık kendi gecikmesiyle akar, kuyruktaki mesajlar geride kalır.</p>
+  <div class="kpis">
+    <div class="kpi"><b id="k-p50">–</b><span>p50</span></div>
+    <div class="kpi"><b id="k-p99">–</b><span>p99</span></div>
+    <div class="kpi"><b id="k-p999">–</b><span>p99.9</span></div>
+    <div class="kpi"><b id="k-max">–</b><span>En yüksek (pencere)</span></div>
+    <div class="kpi hot"><b id="k-bad">–</b><span id="k-bad-l">p99 eşiğini aşan akış</span></div>
+  </div>
+  <p class="small" id="k-sub" style="margin-top:8px"></p>
+</header>
+
+<style>
+.bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:14px}
+.bar .q{flex:1 1 260px}
+.segc{display:flex;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.segc button{border:0;border-radius:0;padding:0 14px}
+.thr{display:flex;align-items:center;gap:10px;flex:0 1 260px;font-size:14px;white-space:nowrap}
+input[type=range]{width:100%;accent-color:var(--sky);height:28px}
+.stage{display:grid;grid-template-columns:minmax(0,1fr);gap:16px}
+@media(min-width:1000px){.stage{grid-template-columns:minmax(0,1fr) 360px}}
+.mapbox{position:relative;height:clamp(380px,64vh,700px);background:radial-gradient(circle at 50% 50%,#0f3459 0%,var(--deep) 75%);border-radius:18px;overflow:hidden;border:1px solid var(--line)}
+canvas{display:block;width:100%;height:100%;touch-action:manipulation}
+#tip{position:absolute;pointer-events:none;background:rgba(7,27,48,.95);border:1px solid var(--line);border-radius:10px;padding:8px 12px;font-size:13px;line-height:1.45;max-width:270px;opacity:0;transition:opacity .12s}
+#tip b{font-weight:600}
+.legend{position:absolute;left:14px;top:12px;display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:13px;color:var(--mute)}
+.legend i{display:block;width:110px;height:6px;border-radius:3px;background:linear-gradient(90deg,#8fd3ff,#ece8ff 62%,#ff5c8a)}
+.legend .hx{display:inline-block;width:11px;height:11px;clip-path:polygon(25% 5%,75% 5%,100% 50%,75% 95%,25% 95%,0 50%);vertical-align:-1px;margin:0 3px 0 10px}
+</style>
+<div class="wrap">
+  <div class="bar">
+    <input class="q" type="search" id="q" placeholder="Uygulama, topic veya düğüm ara" aria-label="Ara">
+    <div class="segc" role="group" aria-label="Renk metriği">
+      <button type="button" data-m="p50">p50</button><button type="button" data-m="p99" class="on">p99</button><button type="button" data-m="p999">p99.9</button>
+    </div>
+    <label class="thr" for="thr">Eşik <input type="range" id="thr" min="0.05" max="20" step="0.05" value="1"><b id="thr-v" class="num">1.0 ms</b></label>
+    <button id="pause" type="button">Duraklat</button>
+  </div>
+</div>
+
+<style>
+.panel{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px}
+.crumb{display:flex;align-items:center;gap:8px;margin-bottom:8px}
+.crumb button{min-height:36px;padding:0 12px;font-size:14px}
+.crumb span{font-size:13px;color:var(--mute);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pt{font-size:20px;line-height:1.25;margin:0 0 4px;font-weight:600}
+.pt em{font-style:normal;font-weight:400;color:var(--mute)}
+.lad{display:grid;gap:5px;margin:14px 0}
+.lad div{display:grid;grid-template-columns:60px minmax(0,1fr) 72px;align-items:center;gap:10px;font-size:14px}
+.lad i{display:block;height:8px;border-radius:4px}
+.lad b{text-align:end;font-variant-numeric:tabular-nums}
+.hist{width:100%;height:96px;display:block}
+.brk{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:12px 0}
+.brk div{border:1px solid var(--line);border-radius:12px;padding:10px 12px;font-size:13px;color:var(--mute)}
+.brk b{display:block;color:var(--ink);font-size:15px}
+.brk strong{display:block;font-size:22px;font-weight:300;font-variant-numeric:tabular-nums}
+.list{display:grid;gap:4px;max-height:360px;overflow-y:auto;margin-top:8px}
+.list button{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px;text-align:start;min-height:40px;padding:6px 10px;font-size:14px;align-items:center}
+.list .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.list .v{font-variant-numeric:tabular-nums;font-weight:600}
+.segt{width:100%;border-collapse:collapse;font-size:14px;margin-top:10px}
+.segt td,.segt th{padding:5px 4px;text-align:end;font-variant-numeric:tabular-nums}
+.segt th{font-weight:400;color:var(--mute);font-size:13px}
+.segt td:first-child,.segt th:first-child{text-align:start}
+.more{width:100%;margin-top:6px}
+</style>
+<main class="wrap stage">
+  <div class="mapbox" id="box">
+    <canvas id="map" aria-label="Düğüm ve broker topolojisi"></canvas>
+    <div id="tip"></div>
+    <div class="legend"><span>hızlı</span><i></i><span>eşik üstü</span><span><span class="hx" style="background:#8fd3ff"></span>yazıcı broker <span class="hx" style="background:#e6e1ff"></span>okuyucu broker</span></div>
+  </div>
+  <aside class="panel" id="pv"><div id="pv-h"></div><div id="pv-b"></div></aside>
+</main>
+
+<style>
+.tbls{padding-top:44px}
+.tbls p.small{margin:6px 0 14px}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th,td{padding:9px 10px;border-bottom:1px solid var(--line);text-align:end;white-space:nowrap}
+th:first-child,td:first-child,th:nth-child(2),td:nth-child(2){text-align:start}
+th button{min-height:36px;padding:0 6px;border:0;background:none;color:var(--mute);font-size:13px}
+th button.on{color:var(--sky);background:none;font-weight:600}
+tbody tr{cursor:pointer}
+tbody tr:hover{background:rgba(143,211,255,.06)}
+td.f{max-width:340px;overflow:hidden;text-overflow:ellipsis}
+td.f em{font-style:normal;color:var(--mute)}
+td.t{color:var(--mute);max-width:180px;overflow:hidden;text-overflow:ellipsis}
+td b{font-weight:600}
+</style>
+<section class="wrap tbls" id="ksec" hidden>
+  <h2>Çekirdek ve fonksiyon süreleri</h2>
+  <p class="small">latprobe --kernel ve duration_probes ölçümleri. UDP soket kuyruğu: paketin soket kuyruğuna girmesinden uygulamanın okumasına kadar. Çalıştırma kuyruğu: thread'in uyanmasından CPU'ya geçmesine kadar.</p>
+  <div class="scroll"><table><thead><tr><th>Ölçüm</th><th>Anahtar</th><th>Düğüm</th><th>p50</th><th>p90</th><th>p99</th><th>p99.9</th><th>Örnek</th></tr></thead><tbody id="kb"></tbody></table></div>
+</section>
+<section class="wrap tbls">
+  <h2>Kuyruğu en uzun akışlar</h2>
+  <p class="small" id="tbl-sub">Her satır bir DataWriter → DataReader eşleşmesi. Sütun başlığına dokunarak sıralayın.</p>
+  <div class="scroll">
+    <table>
+      <thead><tr id="th"></tr></thead>
+      <tbody id="tb"></tbody>
+    </table>
+  </div>
+  <button type="button" class="more" id="more">25 satır daha</button>
+</section>
+
+<style>
+.feed{padding:48px 0 60px}
+.feed details{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px 18px;margin-top:14px}
+.feed summary{cursor:pointer;font-weight:600;min-height:32px}
+textarea{width:100%;min-height:160px;background:var(--deep);border:1px solid var(--line);border-radius:10px;padding:12px;font:14px/1.5 ui-monospace,Menlo,monospace;color:var(--ink)}
+pre{background:var(--deep);border:1px solid var(--line);border-radius:10px;padding:12px;font-size:13px;line-height:1.5;margin:8px 0}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+#status{min-height:22px}
+#status.err{color:var(--pink)}
+.feed h4{margin:18px 0 4px;font-size:15px}
+</style>
+<section class="wrap feed">
+  <h2>Kendi verinizi besleyin</h2>
+  <p class="small" id="mode" style="margin-top:6px">Örnek veri gösteriliyor. lat-serve üzerinden açıldığında canlı veriye geçer.</p>
+  <details>
+    <summary>JSON yapıştır veya dosya yükle</summary>
+    <textarea id="json" spellcheck="false" placeholder='{"nodes":[...],"flows":[...]}  ya da  [{"flow":"...","pub":0.3,"transfer":4.1,"deliver":0.5}]'></textarea>
+    <div class="row">
+      <button id="load" type="button">Yükle</button>
+      <button id="file-b" type="button">Dosya seç</button>
+      <button id="demo" type="button">Örnek veriye dön</button>
+      <input type="file" id="file" accept=".json,application/json" hidden>
+    </div>
+    <p id="status" class="small"></p>
+  </details>
+  <details>
+    <summary>Veri şeması ve JavaScript arayüzü</summary>
+    <h4>1. Topoloji (bir kez)</h4>
+    <div class="row"><button type="button" data-copy="s1">Kopyala</button></div>
+<pre id="s1">{
+  "nodes": [ { "id": "n1", "name": "Düğüm 1" }, { "id": "n2", "name": "Düğüm 2" } ],
+  "flows": [
+    { "id": "f1", "topic": "Track/State",
+      "from": { "node": "n1", "app": "radar-01" },
+      "to":   { "node": "n2", "app": "c2-04" },
+      "rate": 120 }
+  ]
+}</pre>
+    <p class="small">Her akış bir DataWriter → DataReader eşleşmesidir. Bir topic'in birden çok okuyucusu varsa her okuyucu ayrı bir akıştır. Uygulamalar akışlardan otomatik çıkarılır.</p>
+    <h4>2. Gecikme örnekleri (sürekli)</h4>
+    <div class="row"><button type="button" data-copy="s2">Kopyala</button></div>
+<pre id="s2">[
+  { "flow": "f1", "pub": 0.21, "transfer": 3.9, "deliver": 0.34 },
+  { "flow": "f1", "e2e": 4.6 },
+  { "flow": "f1", "values": [4.1, 4.3, 18.2, 4.0] }
+]</pre>
+    <p class="small">Tüm süreler ms. pub: uygulama → yazıcı broker, transfer: yazıcı → okuyucu broker, deliver: okuyucu broker → uygulama. Segment kırılımı için üçünü birden gönderin. "values" toplu uçtan uca örneklerdir. Yüzdelikler, yaklaşık 15 saniyelik kayan pencerede logaritmik histogramdan (%15 çözünürlük) hesaplanır. p99.9 için akış başına en az 1000 örnek gerekir. Bilinmeyen bir akış "from" ve "to" ile gelirse kendiliğinden eklenir.</p>
+    <h4>3. Kod ile</h4>
+    <div class="row"><button type="button" data-copy="s3">Kopyala</button></div>
+<pre id="s3">LatencyUI.setTopology(topoloji);
+LatencyUI.push(ornekler);   // dizi veya tek nesne
+
+// Sayfayı kendi sunucunuzda barındırırsanız:
+const ws = new WebSocket("wss://sunucunuz/latency");
+ws.onmessage = e => LatencyUI.push(JSON.parse(e.data));</pre>
+    <p class="small">Bu sayfa dış sunuculara bağlanamaz. Canlı akış için HTML'i kendi ortamınızda açın ya da postMessage ile {type:"latency:topology"|"latency:samples", data} gönderin.</p>
+  </details>
+</section>
+
+<script>
+{
+const $=s=>document.querySelector(s);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmt=v=>v==null||!isFinite(v)?'–':v<1?v.toFixed(2):v<10?v.toFixed(1):v<1000?String(Math.round(v)):(v/1000).toFixed(1)+'k';
+const ms=v=>!isFinite(v)?'–':v<1?fmt(v*1000)+' µs':fmt(v)+' ms';
+const msu=v=>!isFinite(v)?['–','']:v<1?[fmt(v*1000),' µs']:[fmt(v),' ms'];
+const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
+const SKY=[143,211,255],MID=[236,232,255],PINK=[255,92,138];
+
+/* ---------- log histogram: 16 kova/dekad, 0.01 ms – 10 s ---------- */
+const B=128,LO=0.0001,DEC=16,DECAY=0.93,SLOTS=15,PS=[.5,.9,.99,.999],PK=['p50','p90','p99','p999'];
+const bi=v=>v<=LO?0:Math.min(B-1,Math.floor(Math.log10(v/LO)*DEC));
+const bval=x=>LO*10**(x/DEC);
+function pcts(h,o=0){
+  let t=0;for(let i=0;i<B;i++)t+=h[o+i];
+  const r={n:t,p50:NaN,p90:NaN,p99:NaN,p999:NaN};if(t<=0)return r;
+  let c=0,j=0;
+  for(let i=0;i<B&&j<4;i++){const n=h[o+i];while(j<4&&c+n>=PS[j]*t){r[PK[j]]=bval(i+(n?(PS[j]*t-c)/n:0));j++}c+=n}
+  while(j<4){r[PK[j]]=bval(B);j++}
+  return r;
+}
+function draw1(h){let t=0;for(let i=0;i<B;i++)t+=h[i];let u=Math.random()*t;for(let i=0;i<B;i++){u-=h[i];if(u<=0)return bval(i+Math.random())}return NaN}
+
+const S={nodes:[],flows:new Map(),links:new Map(),apps:new Map(),glob:new Float32Array(B),gst:{},gmax:0,
+  kern:new Map(),nodeNames:{},live:false,thr:1,m:'p99',q:'',paused:false,demo:true,slot:0,parts:[],view:{k:'g'},stack:[],sort:'p99',dir:-1,rows:25,appRows:40,appQ:'',base:new Map()};
+
+function col(v,a){
+  const t=v/S.thr;let c;
+  if(!isFinite(t))c=[110,130,160];
+  else if(t<=1)c=SKY.map((x,i)=>x+(MID[i]-x)*Math.max(0,t));
+  else{const k=Math.min(1,(t-1)/0.6);c=MID.map((x,i)=>x+(PINK[i]-x)*k)}
+  return `rgba(${c[0]|0},${c[1]|0},${c[2]|0},${a??1})`;
+}
+const mv=st=>st?st[S.m]:NaN;
+const MLBL={p50:'p50',p99:'p99',p999:'p99.9'};
+
+/* ---------- model ---------- */
+function setTopology(t){
+  S.nodes=(t.nodes||[]).map((n,i)=>({id:String(n.id??('n'+i)),name:String(n.name??n.id??('Düğüm '+(i+1)))}));
+  S.flows=new Map();S.parts=[];S.view={k:'g'};S.stack=[];S.rows=25;
+  for(const f of t.flows||[])addFlow(f,true);
+  rebuild();
+}
+function addFlow(f,quiet){
+  if(!f||!f.from||!f.to)return null;
+  const fr={node:String(f.from.node),app:String(f.from.app)},to={node:String(f.to.node),app:String(f.to.app)};
+  const id=String(f.id??f.flow??`${fr.node}/${fr.app}>${to.node}/${to.app}`);
+  for(const e of[fr,to])if(!S.nodes.find(n=>n.id===e.node))S.nodes.push({id:e.node,name:S.nodeNames[e.node]||e.node});
+  const fl={id,topic:String(f.topic??'–'),from:fr,to,H:new Float32Array(4*B),mx:new Float32Array(SLOTS),cnt:0,rate:+f.rate||0,given:f.rate!=null,st:{n:0}};
+  S.flows.set(id,fl);
+  if(!quiet)rebuild();
+  return fl;
+}
+function rebuild(){
+  const nn=id=>S.nodes.find(n=>n.id===id)?.name??id;
+  S.links=new Map();S.apps=new Map();
+  for(const fl of S.flows.values()){
+    fl.key=[fl.from.app,fl.to.app,fl.topic,nn(fl.from.node),nn(fl.to.node)].join(' ').toLocaleLowerCase('tr');
+    const lk=fl.from.node+'>'+fl.to.node;
+    if(!S.links.has(lk))S.links.set(lk,{id:lk,a:fl.from.node,b:fl.to.node,flows:[],h:new Float32Array(B),st:{n:0},rate:0,max:0,acc:Math.random(),hits:0});
+    S.links.get(lk).flows.push(fl);fl.link=lk;
+    for(const [e,dir] of [[fl.from,'out'],[fl.to,'in']]){
+      const ak=e.node+'/'+e.app;
+      if(!S.apps.has(ak))S.apps.set(ak,{k:ak,node:e.node,app:e.app,out:[],in:[],worst:NaN});
+      S.apps.get(ak)[dir].push(fl);
+    }
+  }
+  for(const n of S.nodes)n.apps=[...S.apps.values()].filter(a=>a.node===n.id).sort((a,b)=>a.app.localeCompare(b.app,'tr'));
+  layout();applySearch();
+}
+function rec(fl,e,p,t,d){
+  const H=fl.H;H[bi(e)]++;
+  if(p!=null){H[B+bi(p)]++;H[2*B+bi(t)]++;H[3*B+bi(d)]++}
+  if(e>fl.mx[S.slot])fl.mx[S.slot]=e;fl.cnt++;
+}
+function push(arr){
+  if(!Array.isArray(arr))arr=[arr];
+  for(const s of arr){
+    if(!s)continue;
+    if(s.kind==='hello'){if(s.node!=null){const nm=String(s.node_name||s.node);S.nodeNames[s.node]=nm;const n=S.nodes.find(n=>n.id===String(s.node));if(n)n.name=nm}continue}
+    if(s.kind==='kernel'){kernIn(s);continue}
+    let fl=S.flows.get(String(s.flow??s.id));
+    if(!fl&&s.from&&s.to)fl=addFlow(s);
+    if(!fl)continue;
+    if(s.rate!=null){fl.rate=+s.rate;fl.given=true}
+    if(s.hist&&typeof s.hist==='object'){
+      for(const [k,o] of [['e2e',0],['pub',B],['transfer',2*B],['deliver',3*B]])for(const pr of s.hist[k]||[]){
+        const v=+pr[0],c=+pr[1];if(!isFinite(v)||!(c>0))continue;
+        fl.H[o+bi(v)]+=c;if(k==='e2e'){fl.cnt+=c;if(v>fl.mx[S.slot])fl.mx[S.slot]=v}
+      }
+      continue;
+    }
+    if(Array.isArray(s.values)){for(const v of s.values)if(isFinite(v))rec(fl,+v)}
+    else{
+      const has=s.pub!=null&&s.transfer!=null&&s.deliver!=null;
+      const e=s.e2e!=null?+s.e2e:(+s.pub||0)+(+s.transfer||0)+(+s.deliver||0);
+      if(isFinite(e))has?rec(fl,e,+s.pub,+s.transfer,+s.deliver):rec(fl,e);
+    }
+  }
+}
+const KL={udp_sockq:'UDP soket kuyruğu',udp_sendmsg:'udp_sendmsg süresi',runq:'Çalıştırma kuyruğu'};
+function kernIn(s){
+  const id=[s.node,s.metric,s.key].join('|');let k=S.kern.get(id);
+  if(!k){k={node:String(s.node??''),metric:String(s.metric??''),key:String(s.key??''),h:new Float32Array(B),st:{n:0}};S.kern.set(id,k)}
+  for(const pr of s.hist||[]){const v=+pr[0],c=+pr[1];if(isFinite(v)&&c>0)k.h[bi(v)]+=c}
+}
+function second(){
+  for(const k of S.kern.values()){k.st=pcts(k.h);for(let i=0;i<B;i++)k.h[i]*=DECAY}
+  S.glob.fill(0);S.gmax=0;
+  for(const l of S.links.values()){l.h.fill(0);l.rate=0;l.max=0}
+  for(const a of S.apps.values())a.worst=NaN;
+  for(const fl of S.flows.values()){
+    if(!fl.given)fl.rate=fl.rate*0.6+fl.cnt*0.4;fl.cnt=0;
+    fl.st=pcts(fl.H,0);fl.st.max=Math.max(...fl.mx);
+    if(fl.st.n<1000)fl.st.p999=NaN;
+    const l=S.links.get(fl.link);
+    for(let i=0;i<B;i++)l.h[i]+=fl.H[i];
+    l.rate+=fl.rate;if(fl.st.max>l.max)l.max=fl.st.max;
+    for(const ak of[fl.from.node+'/'+fl.from.app,fl.to.node+'/'+fl.to.app]){const a=S.apps.get(ak),v=mv(fl.st);if(a&&isFinite(v)&&!(a.worst>=v))a.worst=v}
+    for(let i=0;i<4*B;i++)fl.H[i]*=DECAY;
+  }
+  for(const l of S.links.values()){l.st=pcts(l.h);l.st.max=l.max;if(l.st.n<1000)l.st.p999=NaN;for(let i=0;i<B;i++)S.glob[i]+=l.h[i];if(l.max>S.gmax)S.gmax=l.max}
+  S.gst=pcts(S.glob);S.gst.max=S.gmax;
+  S.slot=(S.slot+1)%SLOTS;for(const fl of S.flows.values())fl.mx[S.slot]=0;
+}
+
+/* ---------- arama ---------- */
+function applySearch(){
+  const q=S.q.trim().toLocaleLowerCase('tr');
+  for(const l of S.links.values())l.hits=q?l.flows.filter(f=>f.key.includes(q)).length:0;
+}
+const match=fl=>!S.q.trim()||fl.key.includes(S.q.trim().toLocaleLowerCase('tr'));
+
+/* ---------- yerleşim ---------- */
+const cv=$('#map'),ctx=cv.getContext('2d'),box=$('#box');
+let W=0,H=0,G={nodes:[],r:30,cx:0,cy:0};
+const gi=id=>G.nodes.find(g=>g.n.id===id);
+function resize(){
+  const r=box.getBoundingClientRect(),dpr=Math.min(2,devicePixelRatio||1);
+  W=r.width;H=r.height;cv.width=W*dpr;cv.height=H*dpr;ctx.setTransform(dpr,0,0,dpr,0,0);layout();
+}
+function layout(){
+  const N=S.nodes.length;if(!N||!W)return;
+  const m=Math.min(W,H),cx=W/2,cy=H/2+8;
+  let r=Math.max(22,Math.min(58,m*0.1));
+  const R0=m/2-r-74;
+  if(N>1)r=Math.max(18,Math.min(r,Math.PI*R0/N*0.5));
+  const R=N===1?0:m/2-r-72;
+  G={cx,cy,r,nodes:S.nodes.map((n,i)=>{
+    const a=-Math.PI/2+i*2*Math.PI/N,ux=Math.cos(a),uy=Math.sin(a),c={x:cx+R*ux,y:cy+R*uy},k=r*0.4;
+    return {n,a,ux,uy,c,w:{x:c.x+uy*k,y:c.y-ux*k},rd:{x:c.x-uy*k,y:c.y+ux*k}};
+  })};
+  for(const l of S.links.values()){
+    const A=gi(l.a),Bn=gi(l.b);if(!A||!Bn){l.pts=null;continue}
+    const p0=A.w,p2=Bn.rd;let q;
+    if(A===Bn)q={x:A.c.x+A.ux*r*2.1,y:A.c.y+A.uy*r*2.1};
+    else{const mx=(p0.x+p2.x)/2,my=(p0.y+p2.y)/2;q={x:mx+(cx-mx)*0.45,y:my+(cy-my)*0.45}}
+    const pts=[];for(let i=0;i<=40;i++){const t=i/40,u=1-t;pts.push([u*u*p0.x+2*u*t*q.x+t*t*p2.x,u*u*p0.y+2*u*t*q.y+t*t*p2.y])}
+    l.pts=pts;
+  }
+}
+function at(P,p){const k=p*(P.length-1),i=Math.min(P.length-2,Math.floor(k)),t=k-i;return[P[i][0]+(P[i+1][0]-P[i][0])*t,P[i][1]+(P[i+1][1]-P[i][1])*t]}
+
+/* ---------- vurgulama ---------- */
+function hlLinks(){
+  const v=S.view,s=new Set();
+  if(v.k==='l')s.add(v.id);
+  else if(v.k==='f'){const f=S.flows.get(v.id);if(f)s.add(f.link)}
+  else if(v.k==='n'){for(const l of S.links.values())if(l.a===v.id||l.b===v.id)s.add(l.id)}
+  else if(v.k==='a'){const a=S.apps.get(v.id);if(a)for(const f of[...a.out,...a.in])s.add(f.link)}
+  else return null;
+  return s;
+}
+
+/* ---------- çizim ---------- */
+function hex(x,y,s){ctx.beginPath();for(let i=0;i<6;i++){const a=i*Math.PI/3;ctx[i?'lineTo':'moveTo'](x+s*Math.cos(a),y+s*Math.sin(a))}ctx.closePath()}
+let last=performance.now(),pulse=0;
+function frame(now){
+  const dt=Math.min(64,now-last);last=now;pulse+=dt/1000;
+  if(!S.paused&&!reduce){
+    for(const l of S.links.values()){
+      if(!l.pts||!l.st.n)continue;
+      l.acc+=dt/1000*Math.min(14,1+Math.sqrt(l.rate)/5);
+      while(l.acc>=1&&S.parts.length<900){l.acc-=1;const e=draw1(l.h);if(isFinite(e))S.parts.push({l,e,p:0,d:650+1400*Math.log10(1+e)})}
+      if(l.acc>=1)l.acc=0;
+    }
+    for(const q of S.parts)q.p+=dt/q.d;
+    S.parts=S.parts.filter(q=>q.p<1&&S.links.get(q.l.id)===q.l);
+  }
+  draw();requestAnimationFrame(frame);
+}
+function draw(){
+  ctx.clearRect(0,0,W,H);
+  if(!G.nodes.length){ctx.fillStyle='#9db4cf';ctx.font='15px "Hanken Grotesk"';ctx.textAlign='center';ctx.fillText('Topoloji bekleniyor',W/2,H/2);return}
+  const r=G.r,hl=hlLinks(),srch=!!S.q.trim();
+  const lit=l=>(hl?hl.has(l.id):true)&&(!srch||l.hits>0);
+  ctx.lineCap='round';
+  for(const l of S.links.values()){
+    if(!l.pts)continue;
+    const on=lit(l),strong=hl&&hl.has(l.id);
+    ctx.strokeStyle=col(mv(l.st),strong?0.8:on?0.3:0.05);
+    ctx.lineWidth=(strong?1.5:1)*(1+Math.min(4,Math.log10(1+l.rate)));
+    ctx.beginPath();l.pts.forEach((p,i)=>ctx[i?'lineTo':'moveTo'](p[0],p[1]));ctx.stroke();
+  }
+  for(const g of G.nodes){
+    const n=g.n,dimN=(S.view.k==='n'&&S.view.id!==n.id)||(srch&&!n.apps.some(a=>[...a.out,...a.in].some(match)));
+    ctx.globalAlpha=dimN?0.35:1;
+    /* uygulama sağlık halkası */
+    const M=n.apps.length,rr=r+8;
+    ctx.lineWidth=Math.max(1,Math.min(3,2*Math.PI*rr/Math.max(1,M)*0.6));
+    for(let i=0;i<M;i++){
+      const a=g.a+Math.PI+i*2*Math.PI/M,v=n.apps[i].worst;
+      ctx.strokeStyle=isFinite(v)?col(v,v>S.thr?1:0.55):'rgba(157,180,207,.3)';
+      ctx.beginPath();ctx.moveTo(g.c.x+rr*Math.cos(a),g.c.y+rr*Math.sin(a));ctx.lineTo(g.c.x+(rr+6)*Math.cos(a),g.c.y+(rr+6)*Math.sin(a));ctx.stroke();
+    }
+    let bad=0;for(const a of n.apps)if(a.worst>S.thr)bad++;
+    ctx.beginPath();ctx.arc(g.c.x,g.c.y,r,0,7);ctx.fillStyle='rgba(10,37,64,.94)';ctx.fill();
+    ctx.lineWidth=S.view.k==='n'&&S.view.id===n.id?2.5:1.3;
+    ctx.strokeStyle=bad?`rgba(255,92,138,${0.55+0.35*Math.sin(pulse*4)})`:'rgba(143,211,255,.45)';ctx.stroke();
+    const hs=Math.max(7,r*0.24);
+    hex(g.w.x,g.w.y,hs);ctx.fillStyle='#8fd3ff';ctx.fill();
+    hex(g.rd.x,g.rd.y,hs);ctx.fillStyle='#e6e1ff';ctx.fill();
+    ctx.fillStyle='#0a2540';ctx.font=`700 ${Math.max(10,hs)|0}px "Hanken Grotesk"`;ctx.textAlign='center';ctx.textBaseline='middle';
+    ctx.fillText('Y',g.w.x,g.w.y+0.5);ctx.fillText('O',g.rd.x,g.rd.y+0.5);
+    const lx=g.c.x+g.ux*(r+24),ly=g.c.y+g.uy*(r+24);
+    ctx.textAlign=g.ux>0.35?'left':g.ux<-0.35?'right':'center';ctx.textBaseline=g.uy>0.35?'top':g.uy<-0.35?'bottom':'middle';
+    const up=g.uy<-0.35;
+    ctx.fillStyle='#f4f8ff';ctx.font='600 14px "Hanken Grotesk"';ctx.fillText(n.name,lx,ly+(up?-15:0));
+    ctx.fillStyle=bad?'#ff5c8a':'#9db4cf';ctx.font='12px "Hanken Grotesk"';ctx.fillText(M+' uyg.'+(bad?` · ${bad} eşik üstü`:''),lx,ly+(up?0:16));
+    ctx.globalAlpha=1;
+  }
+  ctx.globalCompositeOperation='lighter';
+  for(const q of S.parts){
+    const l=q.l;if(!l.pts)continue;
+    const on=lit(l),[x,y]=at(l.pts,q.p),slow=q.e>S.thr;
+    ctx.fillStyle=col(q.e,on?(slow?0.35:0.2):0.04);ctx.beginPath();ctx.arc(x,y,slow?7:4.5,0,7);ctx.fill();
+    ctx.fillStyle=col(q.e,on?0.95:0.12);ctx.beginPath();ctx.arc(x,y,slow?2.6:1.7,0,7);ctx.fill();
+  }
+  ctx.globalCompositeOperation='source-over';
+}
+
+/* ---------- harita etkileşimi ---------- */
+const tip=$('#tip'),nn=id=>S.nodes.find(n=>n.id===id)?.name??id;
+function hit(x,y){
+  const r=G.r,hs=Math.max(7,r*0.24);
+  for(const g of G.nodes){
+    if(Math.hypot(x-g.w.x,y-g.w.y)<hs+3)return{k:'w',g};
+    if(Math.hypot(x-g.rd.x,y-g.rd.y)<hs+3)return{k:'r',g};
+    if(Math.hypot(x-g.c.x,y-g.c.y)<r+14)return{k:'n',g};
+  }
+  let best=null,bd=10;
+  for(const l of S.links.values()){if(!l.pts)continue;for(const p of l.pts){const d=Math.hypot(x-p[0],y-p[1]);if(d<bd){bd=d;best=l}}}
+  return best?{k:'l',l:best}:null;
+}
+const tri=st=>`p50 <b>${ms(st.p50)}</b> · p99 <b>${ms(st.p99)}</b> · p99.9 <b>${ms(st.p999)}</b>`;
+function tipHtml(h){
+  if(h.k==='l'){const l=h.l;return `<b>${esc(nn(l.a))}</b> yazıcı → <b>${esc(nn(l.b))}</b> okuyucu<br>${l.flows.length} akış · ${fmt(l.rate)} msj/sn<br>${tri(l.st)}`}
+  const n=h.g.n;
+  if(h.k==='w'){const fs=[...S.flows.values()].filter(f=>f.from.node===n.id);return `<b>Yazıcı broker</b> · ${esc(n.name)}<br>${fs.length} DataWriter akışı · ${fmt(fs.reduce((s,f)=>s+f.rate,0))} msj/sn`}
+  if(h.k==='r'){const fs=[...S.flows.values()].filter(f=>f.to.node===n.id);return `<b>Okuyucu broker</b> · ${esc(n.name)}<br>${fs.length} DataReader akışı · ${fmt(fs.reduce((s,f)=>s+f.rate,0))} msj/sn`}
+  return `<b>${esc(n.name)}</b> · ${n.apps.length} uygulama<br><span style="color:#9db4cf">Dokun: uygulamaları ve brokerları gör</span>`;
+}
+function pos(e){const b=cv.getBoundingClientRect();return[e.clientX-b.left,e.clientY-b.top]}
+cv.addEventListener('pointermove',e=>{
+  const [x,y]=pos(e),h=hit(x,y);
+  if(!h){tip.style.opacity=0;cv.style.cursor='default';return}
+  cv.style.cursor='pointer';tip.innerHTML=tipHtml(h);tip.style.opacity=1;
+  const tw=tip.offsetWidth,th=tip.offsetHeight;
+  tip.style.left=Math.min(W-tw-8,Math.max(8,x+14))+'px';tip.style.top=Math.min(H-th-8,Math.max(8,y+14))+'px';
+});
+cv.addEventListener('pointerleave',()=>tip.style.opacity=0);
+cv.addEventListener('click',e=>{
+  const [x,y]=pos(e),h=hit(x,y);tip.style.opacity=0;
+  if(!h)go({k:'g'},true);
+  else if(h.k==='l')go({k:'l',id:h.l.id});
+  else go({k:'n',id:h.g.n.id,b:h.k==='n'?null:h.k});
+});
+
+/* ---------- yan panel ---------- */
+function go(v,reset){
+  if(reset)S.stack=[];else if(S.view.k!==v.k||S.view.id!==v.id)S.stack.push(S.view);
+  S.view=v;S.appQ='';S.appRows=40;head();body();
+}
+function back(){S.view=S.stack.pop()||{k:'g'};S.appQ='';S.appRows=40;head();body()}
+function crumb(){return S.stack.length?`<div class="crumb"><button type="button" id="bk">← Geri</button><span>${esc(label(S.stack[S.stack.length-1]))}</span></div>`:''}
+function label(v){
+  if(v.k==='g')return'Tüm sistem';
+  if(v.k==='l'){const l=S.links.get(v.id);return l?`${nn(l.a)} → ${nn(l.b)}`:''}
+  if(v.k==='n')return nn(v.id);
+  if(v.k==='a'){const a=S.apps.get(v.id);return a?`${a.app} @ ${nn(a.node)}`:''}
+  const f=S.flows.get(v.id);return f?`${f.from.app} → ${f.to.app}`:'';
+}
+function head(){
+  const v=S.view,el=$('#pv-h');let h=crumb();
+  if(v.k==='g')h+=`<p class="pt">Tüm sistem</p><p class="small" style="margin:0">Haritada bir bağlantıya ya da düğüme dokunun. Uygulama aramak için üstteki kutuyu kullanın.</p>`;
+  else if(v.k==='l'){const l=S.links.get(v.id);h+=l?`<p class="pt">${esc(nn(l.a))} <em>yazıcı</em> → ${esc(nn(l.b))} <em>okuyucu</em></p>`:''}
+  else if(v.k==='n'){const n=S.nodes.find(n=>n.id===v.id);h+=n?`<p class="pt">${esc(n.name)}</p><p class="small" style="margin:0">${n.apps.length} uygulama</p>`:''}
+  else if(v.k==='a'){const a=S.apps.get(v.id);h+=a?`<p class="pt">${esc(a.app)} <em>@ ${esc(nn(a.node))}</em></p><p class="small" style="margin:0">${a.out.length} DataWriter · ${a.in.length} DataReader akışı</p>`:''}
+  else{const f=S.flows.get(v.id);h+=f?`<p class="pt">${esc(f.from.app)} <em>@ ${esc(nn(f.from.node))}</em><br>→ ${esc(f.to.app)} <em>@ ${esc(nn(f.to.node))}</em></p><p class="small" style="margin:0">Topic ${esc(f.topic)}</p>`:''}
+  el.innerHTML=h;
+  $('#bk')?.addEventListener('click',back);
+}
+function ladder(st){
+  const vals=[['p50',st.p50],['p90',st.p90],['p99',st.p99],['p99.9',st.p999],['en yük.',st.max]];
+  const fin=vals.map(x=>x[1]).filter(isFinite),lo=Math.max(LO,Math.min(...fin)*0.5),hi=Math.max(...fin,lo*2);
+  return `<div class="lad">${vals.map(([k,v])=>`<div><span>${k}</span><i style="width:${isFinite(v)?Math.max(3,Math.log(v/lo)/Math.log(hi/lo)*100).toFixed(1):0}%;background:${col(v)}"></i><b style="color:${isFinite(v)?col(v):'var(--mute)'}">${ms(v)}</b></div>`).join('')}</div>`;
+}
+function histC(){return '<canvas class="hist" id="hc"></canvas>'}
+function drawHist(h,st){
+  const c=$('#hc');if(!c)return;
+  const w=c.clientWidth,hh=c.clientHeight,d=Math.min(2,devicePixelRatio||1);c.width=w*d;c.height=hh*d;
+  const x=c.getContext('2d');x.setTransform(d,0,0,d,0,0);
+  let a=B,b=0,mx=0;for(let i=0;i<B;i++)if(h[i]>0.01){a=Math.min(a,i);b=Math.max(b,i);mx=Math.max(mx,h[i])}
+  if(b<a)return;a=Math.max(0,a-1);b=Math.min(B-1,b+1);
+  const n=b-a+1,bw=w/n,top=14,ph=hh-top-16,lm=Math.log10(1+mx);
+  for(let i=a;i<=b;i++){const v=h[i],y=Math.log10(1+v)/lm*ph;x.fillStyle=col(bval(i+0.5),0.85);x.fillRect((i-a)*bw+0.5,top+ph-y,Math.max(1,bw-1),y)}
+  x.font='12px "Hanken Grotesk"';x.textBaseline='top';
+  const X=v=>(Math.log10(v/LO)*DEC-a)/n*w;
+  x.fillStyle='#9db4cf';x.textAlign='left';x.fillText(ms(bval(a)),0,top+ph+3);x.textAlign='right';x.fillText(ms(bval(b+1)),w,top+ph+3);
+  let lastX=-99;
+  for(const [k,v] of [['p50',st.p50],['p99',st.p99],['p99.9',st.p999]]){
+    if(!isFinite(v))continue;const px=X(v);
+    x.strokeStyle='rgba(244,248,255,.75)';x.setLineDash([3,3]);x.beginPath();x.moveTo(px,top);x.lineTo(px,top+ph);x.stroke();x.setLineDash([]);
+    if(px-lastX>34){x.fillStyle='#f4f8ff';x.textAlign='center';x.fillText(k,Math.min(w-16,Math.max(16,px)),0);lastX=px}
+  }
+}
+function flowList(fs,n){
+  return `<div class="list">${fs.slice(0,n).map(f=>`<button type="button" data-flow="${esc(f.id)}"><span class="nm">${esc(f.from.app)} → ${esc(f.to.app)} <span class="small">${esc(f.topic)}</span></span><span class="v" style="color:${col(mv(f.st))}">${ms(mv(f.st))}</span></button>`).join('')}</div>`;
+}
+const byM=(a,b)=>(mv(b.st)||0)-(mv(a.st)||0);
+function hsum(fs,o){const h=new Float32Array(B);for(const f of fs)for(let i=0;i<B;i++)h[i]+=f.H[o+i];return h}
+function body(){
+  const v=S.view,el=$('#pv-b');
+  if(v.k==='g'){
+    el.innerHTML=ladder(S.gst)+histC()+`<p class="small">${fmt(S.gst.n)} örnek · ${S.flows.size} akış · ${S.links.size} bağlantı</p>`;
+    drawHist(S.glob,S.gst);return;
+  }
+  if(v.k==='l'){
+    const l=S.links.get(v.id);if(!l){S.view={k:'g'};head();return body()}
+    const fs=l.flows.filter(match).sort(byM);
+    el.innerHTML=ladder(l.st)+histC()+`<p class="small">${l.flows.length} akış · ${fmt(l.rate)} msj/sn${S.q.trim()?` · aramaya uyan ${fs.length}`:''}</p><p class="small" style="margin:10px 0 0">${MLBL[S.m]} değerine göre akışlar</p>`+flowList(fs,60);
+    drawHist(l.h,l.st);return;
+  }
+  if(v.k==='n'){
+    const n=S.nodes.find(n=>n.id===v.id);if(!n){S.view={k:'g'};head();return body()}
+    const out=[...S.flows.values()].filter(f=>f.from.node===n.id),inn=[...S.flows.values()].filter(f=>f.to.node===n.id);
+    const ps=pcts(hsum(out.filter(f=>f.st.n),B)),ds=pcts(hsum(inn.filter(f=>f.st.n),3*B));
+    const q=S.appQ.trim().toLocaleLowerCase('tr');
+    const apps=n.apps.filter(a=>!q||a.app.toLocaleLowerCase('tr').includes(q)).filter(a=>!S.q.trim()||[...a.out,...a.in].some(match)).sort((a,b)=>(b.worst||0)-(a.worst||0));
+    const keep=document.activeElement?.id==='aq';
+    el.innerHTML=`<div class="brk">
+      <div style="${v.b==='w'?'border-color:#8fd3ff':''}"><b>Yazıcı broker</b>${out.length} akış · ${fmt(out.reduce((s,f)=>s+f.rate,0))} msj/sn<strong>${ms(ps.p99)}</strong>yayın p99</div>
+      <div style="${v.b==='r'?'border-color:#e6e1ff':''}"><b>Okuyucu broker</b>${inn.length} akış · ${fmt(inn.reduce((s,f)=>s+f.rate,0))} msj/sn<strong>${ms(ds.p99)}</strong>teslim p99</div>
+    </div>
+    <input type="search" id="aq" placeholder="${n.apps.length} uygulama içinde ara" value="${esc(S.appQ)}" aria-label="Uygulama ara">
+    <p class="small" style="margin:8px 0 0">En kötü ${MLBL[S.m]} değerine göre · ${apps.length} uygulama</p>
+    <div class="list" id="al">${apps.slice(0,S.appRows).map(a=>`<button type="button" data-app="${esc(a.k)}"><span class="nm">${esc(a.app)} <span class="small">${a.out.length}↑ ${a.in.length}↓</span></span><span class="v" style="color:${col(a.worst)}">${ms(a.worst)}</span></button>`).join('')}</div>
+    ${apps.length>S.appRows?`<button type="button" class="more" id="am">${Math.min(40,apps.length-S.appRows)} uygulama daha</button>`:''}`;
+    const aq=$('#aq');
+    aq.addEventListener('input',e=>{S.appQ=e.target.value;S.appRows=40;body()});
+    if(keep){aq.focus();aq.setSelectionRange(aq.value.length,aq.value.length)}
+    $('#am')?.addEventListener('click',()=>{S.appRows+=40;body()});
+    return;
+  }
+  if(v.k==='a'){
+    const a=S.apps.get(v.id);if(!a){S.view={k:'g'};head();return body()}
+    el.innerHTML=`<p class="small" style="margin:12px 0 0">Yazdığı (DataWriter) · ${a.out.length}</p>${flowList([...a.out].sort(byM),80)}<p class="small" style="margin:14px 0 0">Okuduğu (DataReader) · ${a.in.length}</p>${flowList([...a.in].sort(byM),80)}`;
+    return;
+  }
+  const f=S.flows.get(v.id);if(!f){S.view={k:'g'};head();return body()}
+  const sg=[['Yayın',pcts(f.H,B)],['Aktarım',pcts(f.H,2*B)],['Teslim',pcts(f.H,3*B)]];
+  const has=sg[0][1].n>0;
+  let src='';
+  if(has){const t=sg.map(([k,s])=>[k,s.p99-s.p50]).sort((a,b)=>b[1]-a[1])[0];src=`<p class="small" style="margin:8px 0 0">Kuyruğa en çok katkı veren segment: <b style="color:var(--ink)">${t[0].toLocaleLowerCase('tr')}</b></p>`}
+  el.innerHTML=ladder(f.st)+histC()+`<p class="small">${fmt(f.st.n)} örnek · ${fmt(f.rate)} msj/sn${f.st.n<1000?' · p99.9 için örnek az':''}</p>`+
+    (has?`<table class="segt"><tr><th>Segment</th><th>p50</th><th>p99</th><th>p99.9</th></tr>${sg.map(([k,s])=>`<tr><td>${k}</td><td>${ms(s.p50)}</td><td style="color:${col(s.p99)}">${ms(s.p99)}</td><td>${s.n>=1000?ms(s.p999):'–'}</td></tr>`).join('')}</table>${src}`:'<p class="small">Segment kırılımı için örneklerde pub, transfer ve deliver gönderin.</p>');
+  drawHist(f.H,f.st);
+}
+$('#pv').addEventListener('click',e=>{
+  const b=e.target.closest('button[data-flow],button[data-app]');if(!b)return;
+  if(b.dataset.flow)go({k:'f',id:b.dataset.flow});else go({k:'a',id:b.dataset.app});
+});
+
+/* ---------- tablo ---------- */
+const COLS=[['f','Akış'],['topic','Topic'],['p50','p50'],['p90','p90'],['p99','p99'],['p999','p99.9'],['max','En yük.'],['rate','msj/sn']];
+function tHead(){$('#th').innerHTML=COLS.map(([k,l])=>`<th><button type="button" data-s="${k}" class="${S.sort===k?'on':''}">${l}${S.sort===k?(S.dir<0?' ↓':' ↑'):''}</button></th>`).join('')}
+$('#th').addEventListener('click',e=>{const b=e.target.closest('button[data-s]');if(!b)return;const k=b.dataset.s;if(S.sort===k)S.dir*=-1;else{S.sort=k;S.dir=k==='f'||k==='topic'?1:-1}tHead();table()});
+function table(){
+  const k=S.sort,val=f=>k==='f'?f.from.app+f.to.app:k==='topic'?f.topic:k==='rate'?f.rate:f.st[k];
+  const fs=[...S.flows.values()].filter(f=>f.st.n&&match(f));
+  fs.sort((a,b)=>{const x=val(a),y=val(b);if(typeof x==='string')return x.localeCompare(y,'tr')*S.dir;const xf=isFinite(x),yf=isFinite(y);if(!xf||!yf)return yf-xf;return(x-y)*S.dir});
+  $('#tb').innerHTML=fs.slice(0,S.rows).map(f=>`<tr data-flow="${esc(f.id)}"><td class="f">${esc(f.from.app)} <em>@ ${esc(nn(f.from.node))}</em> → ${esc(f.to.app)} <em>@ ${esc(nn(f.to.node))}</em></td><td class="t">${esc(f.topic)}</td>${['p50','p90','p99','p999','max'].map(p=>`<td class="num"${p===S.m?` style="color:${col(f.st[p])}"`:''}>${p===S.m?'<b>':''}${ms(f.st[p])}${p===S.m?'</b>':''}</td>`).join('')}<td class="num">${fmt(f.rate)}</td></tr>`).join('')||'<tr><td colspan="8" class="small">Eşleşen akış yok.</td></tr>';
+  $('#more').hidden=fs.length<=S.rows;
+  $('#tbl-sub').textContent=`${fs.length} akış${S.q.trim()?' aramaya uyuyor':''} · DataWriter → DataReader eşleşmeleri. Sütun başlığına dokunarak sıralayın.`;
+}
+$('#tb').addEventListener('click',e=>{const r=e.target.closest('tr[data-flow]');if(r){go({k:'f',id:r.dataset.flow});box.scrollIntoView({behavior:reduce?'auto':'smooth',block:'start'})}});
+$('#more').addEventListener('click',()=>{S.rows+=25;table()});
+
+/* ---------- KPI ---------- */
+function kpis(){
+  const g=S.gst;
+  for(const [id,v] of [['#k-p50',g.p50],['#k-p99',g.p99],['#k-p999',g.p999],['#k-max',g.max]]){const [a,u]=msu(v);$(id).innerHTML=esc(a)+'<small>'+u+'</small>'}
+  const fs=[...S.flows.values()].filter(f=>f.st.n);
+  $('#k-bad').textContent=fs.filter(f=>mv(f.st)>S.thr).length+' / '+fs.length;
+  $('#k-bad-l').textContent=`${MLBL[S.m]} eşiğini (${ms(S.thr)}) aşan akış`;
+  $('#k-sub').textContent=`Son ~15 sn · ${S.nodes.length} düğüm · ${S.apps.size} uygulama · ${fmt([...S.links.values()].reduce((s,l)=>s+l.rate,0))} msj/sn`;
+}
+function kernTable(){
+  const ks=[...S.kern.values()].filter(k=>k.st.n>0).sort((a,b)=>a.metric.localeCompare(b.metric)||(b.st.p99||0)-(a.st.p99||0));
+  $('#ksec').hidden=!ks.length;if(!ks.length)return;
+  $('#kb').innerHTML=ks.slice(0,200).map(k=>`<tr style="cursor:default"><td>${esc(KL[k.metric]||k.metric.replace(/^uprobe:/,'')+' çağrısı')}</td><td class="t">${esc(k.key)}</td><td>${esc(nn(k.node))}</td><td class="num">${ms(k.st.p50)}</td><td class="num">${ms(k.st.p90)}</td><td class="num" style="color:${col(k.st.p99)}"><b>${ms(k.st.p99)}</b></td><td class="num">${k.st.n>=1000?ms(k.st.p999):'–'}</td><td class="num">${fmt(k.st.n)}</td></tr>`).join('');
+}
+function renderAll(){kpis();body();table();kernTable()}
+
+/* ---------- örnek veri ---------- */
+const PRE=['radar','iz','harita','c2','telem','kayit','alarm','sensor','fuzyon','gui','nav','link','video','meteo'];
+const TOP=['Track/State','Radar/Plot','Nav/Pose','Health/Heartbeat','C2/Command','Sensor/Raw','Alarm/Event','Map/Tile','Video/Meta','Link/Status','Weather/Obs'];
+const rnd=(a,b)=>a+Math.random()*(b-a);
+const gauss=()=>Math.sqrt(-2*Math.log(1-Math.random()))*Math.cos(2*Math.PI*Math.random());
+function demoTopo(){
+  const n=6,nodes=[],apps=[];
+  for(let i=0;i<n;i++){nodes.push({id:'n'+(i+1),name:'Düğüm '+(i+1)});const k=80+Math.floor(Math.random()*170);for(let j=0;j<k;j++)apps.push({node:'n'+(i+1),i,app:`${PRE[Math.floor(Math.random()*PRE.length)]}-${String(j+1).padStart(3,'0')}`})}
+  const flows=[],seen=new Set();S.base=new Map();
+  for(const w of apps){
+    if(Math.random()>0.55)continue;
+    const topic=TOP[Math.floor(Math.random()*TOP.length)],k=1+Math.floor(Math.random()*3);
+    for(let t=0;t<k;t++){
+      const rd=Math.random()<0.4?apps.filter(a=>a.i===w.i)[Math.floor(Math.random()*apps.filter(a=>a.i===w.i).length)]:apps[Math.floor(Math.random()*apps.length)];
+      if(rd===w)continue;
+      const id=`${w.node}/${w.app}>${rd.node}/${rd.app}`;if(seen.has(id))continue;seen.add(id);
+      const ring=Math.min(Math.abs(w.i-rd.i),n-Math.abs(w.i-rd.i)),bad=Math.random()<0.04;
+      S.base.set(id,{pub:rnd(.08,.35),tr:w.i===rd.i?rnd(.15,.6):rnd(1,2.5)+ring*rnd(.8,1.8),de:rnd(.1,.5),tail:bad?rnd(.03,.06):rnd(.003,.012),hot:0});
+      flows.push({id,topic,from:{node:w.node,app:w.app},to:{node:rd.node,app:rd.app},rate:Math.round(rnd(5,400))});
+    }
+  }
+  return{nodes,flows};
+}
+function demoTick(k){
+  for(const [id,b] of S.base){
+    const fl=S.flows.get(id);if(!fl)continue;
+    if(b.hot>0)b.hot--;else if(Math.random()<0.0008)b.hot=20;
+    for(let i=0;i<k;i++){
+      let p=b.pub*Math.exp(.3*gauss()),t=b.tr*Math.exp(.22*gauss()),d=b.de*Math.exp(.35*gauss());
+      const u=Math.random();
+      if(u<b.tail)t*=rnd(3,9);else if(u<b.tail*1.25)d*=rnd(8,30);
+      if(b.hot)t*=rnd(2,5);
+      rec(fl,(p+t+d)*0.1,p*0.1,t*0.1,d*0.1);
+    }
+  }
+}
+function startDemo(){
+  S.demo=true;setTopology(demoTopo());
+  for(let s=0;s<14;s++){demoTick(40);second()}
+  $('#mode').textContent='Örnek veri gösteriliyor. lat-serve üzerinden açıldığında canlı veriye geçer.';
+  head();renderAll();
+}
+function stopDemo(){S.demo=false;S.base=new Map();$('#mode').textContent=S.live?'Canlı: lat-serve üzerinden besleniyor.':'Sizin verileriniz gösteriliyor.'}
+
+/* ---------- kontroller ---------- */
+let qt;
+$('#q').addEventListener('input',e=>{S.q=e.target.value;clearTimeout(qt);qt=setTimeout(()=>{applySearch();S.rows=25;body();table()},150)});
+document.querySelectorAll('[data-m]').forEach(b=>b.addEventListener('click',()=>{
+  S.m=b.dataset.m;document.querySelectorAll('[data-m]').forEach(x=>x.classList.toggle('on',x===b));
+  for(const a of S.apps.values()){a.worst=NaN;for(const f of[...a.out,...a.in]){const v=mv(f.st);if(isFinite(v)&&!(a.worst>=v))a.worst=v}}
+  renderAll();
+}));
+$('#thr').addEventListener('input',e=>{S.thr=+e.target.value;$('#thr-v').textContent=ms(S.thr);renderAll()});
+$('#pause').addEventListener('click',e=>{S.paused=!S.paused;e.target.textContent=S.paused?'Sürdür':'Duraklat';e.target.classList.toggle('on',S.paused)});
+const status=(t,err)=>{const s=$('#status');s.textContent=t;s.className='small'+(err?' err':'')};
+function toUser(){if(S.demo){stopDemo();setTopology({nodes:[],flows:[]})}}
+function ingest(txt){
+  let d;try{d=JSON.parse(txt)}catch(e){status('JSON okunamadı: '+e.message,true);return}
+  if(d&&!Array.isArray(d)&&(d.nodes||d.flows)){stopDemo();setTopology(d);status(`${S.nodes.length} düğüm, ${S.flows.size} akış yüklendi. Şimdi gecikme örneklerini gönderin.`)}
+  else if(Array.isArray(d)||d?.flow){toUser();push(d);status(`${Array.isArray(d)?d.length:1} örnek işlendi.`)}
+  else{status('Beklenen: {nodes, flows} ya da örnek dizisi.',true);return}
+  second();head();renderAll();
+}
+$('#load').addEventListener('click',()=>ingest($('#json').value));
+$('#demo').addEventListener('click',()=>{startDemo();status('Örnek veriye dönüldü.')});
+$('#file-b').addEventListener('click',()=>$('#file').click());
+$('#file').addEventListener('change',async e=>{const f=e.target.files[0];if(f)ingest(await f.text());e.target.value=''});
+document.addEventListener('dragover',e=>e.preventDefault());
+document.addEventListener('drop',async e=>{const f=e.dataTransfer?.files?.[0];if(f){e.preventDefault();ingest(await f.text())}});
+document.querySelectorAll('[data-copy]').forEach(b=>b.addEventListener('click',async()=>{try{await navigator.clipboard.writeText($('#'+b.dataset.copy).textContent);b.textContent='Kopyalandı'}catch{b.textContent='Kopyalanamadı'}setTimeout(()=>b.textContent='Kopyala',1500)}));
+addEventListener('message',e=>{const m=e.data;if(!m||typeof m!=='object')return;
+  if(m.type==='latency:topology'){stopDemo();setTopology(m.data||{});head();renderAll()}
+  else if(m.type==='latency:samples'){toUser();push(m.data)}});
+window.LatencyUI={
+  setTopology:t=>{stopDemo();setTopology(t);head();renderAll()},
+  push:s=>{toUser();push(s)},
+  startDemo,stopDemo,
+  setThreshold:v=>{$('#thr').value=v;$('#thr').dispatchEvent(new Event('input'))}
+};
+
+const ro=new ResizeObserver(resize);ro.observe(box);
+function live(t){
+  S.live=true;stopDemo();S.kern=new Map();
+  for(const n of t.nodes||[])S.nodeNames[n.id]=n.name;
+  setTopology(t);head();renderAll();
+  let since=0,fails=0;
+  const poll=()=>fetch('api/samples?since='+since).then(r=>r.json()).then(d=>{
+    fails=0;since=d.next;
+    if(d.samples&&d.samples.length)push(d.samples);
+    $('#mode').textContent='Canlı: lat-serve üzerinden besleniyor · '+S.flows.size+' akış';
+    setTimeout(poll,d.samples&&d.samples.length>=20000?50:500);
+  }).catch(()=>{fails++;$('#mode').textContent='lat-serve bağlantısı yok, yeniden deneniyor ('+fails+')';setTimeout(poll,2000)});
+  poll();
+}
+function start(d){
+  if(d.thr){S.thr=d.thr;$('#thr').value=d.thr;$('#thr-v').textContent=ms(d.thr)}
+  tHead();resize();startDemo();
+  if(/^https?:$/.test(location.protocol)&&!/claude|anthropic/.test(location.hostname))
+    fetch('api/topology').then(r=>r.ok?r.json():null).then(t=>{if(t&&Array.isArray(t.flows))live(t)}).catch(()=>{});
+  setInterval(()=>{if(S.demo&&!S.paused)demoTick(20)},500);
+  setInterval(()=>{if(!S.paused){second();kpis();table();kernTable();if(!S.hov)body()}},1000);
+  $('#pv').addEventListener('pointerenter',()=>S.hov=true);$('#pv').addEventListener('pointerleave',()=>S.hov=false);
+  requestAnimationFrame(frame);
+}
+window.claude?.hot?.snapshot?.(()=>({thr:S.thr}));
+window.claude?.hot?.ready?window.claude.hot.ready(start):start(window.claude?.hot?.data??{});
+}
+</script>
+</body>
+</html>
