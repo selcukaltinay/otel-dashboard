@@ -40,6 +40,9 @@ DDS benzeri, yerel yazıcı ve okuyucu brokerlı bir sistemde mesajların hangi 
 | `server/latreport.py` | Segment/akış/çekirdek özeti ve önce-sonra karşılaştırması |
 | `server/fake-feed.py` | Arayüzü gerçek veri olmadan denemek için sahte veri üretir |
 | `ui/index.html` | Gecikme haritası (dış bağlantı yok) |
+| `docs/MODEL_PROMPT.md` | Yerel modelin kurulumu ve config doldurmayı yönetmesi için sistem promptu |
+
+Kurulumu ve yer tutucuların doldurulmasını içerideki bir modelle adım adım yürütmek isterseniz: [docs/MODEL_PROMPT.md](docs/MODEL_PROMPT.md).
 
 ## 1. Paketleri airgapped ortama taşıma
 
