@@ -36,6 +36,7 @@ header p{margin:8px 0 0;color:var(--mute);max-width:66ch}
 .kpi b small{font-size:15px;color:var(--mute)}
 .kpi span{font-size:13px;color:var(--mute)}
 .kpi.hot b{color:var(--pink)}
+@media(max-width:600px){header{padding:18px 0 10px}header p{display:none}.kpis{grid-template-columns:repeat(2,minmax(0,1fr));margin-top:12px}.kpi{padding:10px 12px}.kpi.hot{grid-column:1/-1}.bar{gap:8px}.bar .q{flex-basis:100%}.thr{flex:1 1 140px}}
 </style>
 <header class="wrap">
   <h1>Broker gecikme haritası</h1>
@@ -64,6 +65,7 @@ canvas{display:block;width:100%;height:100%;touch-action:manipulation}
 #tip{position:absolute;pointer-events:none;background:rgba(7,27,48,.95);border:1px solid var(--line);border-radius:10px;padding:8px 12px;font-size:13px;line-height:1.45;max-width:270px;opacity:0;transition:opacity .12s}
 #tip b{font-weight:600}
 .legend{position:absolute;left:14px;top:12px;display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:13px;color:var(--mute)}
+@media(max-width:600px){.mapbox{display:flex;flex-direction:column}.legend{position:static;padding:10px 14px 0}#map{flex:1;min-height:0}}
 .legend i{display:block;width:110px;height:6px;border-radius:3px;background:linear-gradient(90deg,#8fd3ff,#ece8ff 62%,#ff5c8a)}
 .legend .hx{display:inline-block;width:11px;height:11px;clip-path:polygon(25% 5%,75% 5%,100% 50%,75% 95%,25% 95%,0 50%);vertical-align:-1px;margin:0 3px 0 10px}
 </style>
@@ -343,18 +345,25 @@ const cv=$('#map'),ctx=cv.getContext('2d'),box=$('#box');
 let W=0,H=0,G={nodes:[],r:30,cx:0,cy:0};
 const gi=id=>G.nodes.find(g=>g.n.id===id);
 function resize(){
-  const r=box.getBoundingClientRect(),dpr=Math.min(2,devicePixelRatio||1);
+  const r=cv.getBoundingClientRect(),dpr=Math.min(2,devicePixelRatio||1);
   W=r.width;H=r.height;cv.width=W*dpr;cv.height=H*dpr;ctx.setTransform(dpr,0,0,dpr,0,0);layout();
 }
 function layout(){
   const N=S.nodes.length;if(!N||!W)return;
-  const m=Math.min(W,H),cx=W/2,cy=H/2+8;
-  let r=Math.max(22,Math.min(58,m*0.1));
-  const R0=m/2-r-74;
-  if(N>1)r=Math.max(18,Math.min(r,Math.PI*R0/N*0.5));
-  const R=N===1?0:m/2-r-72;
-  G={cx,cy,r,nodes:S.nodes.map((n,i)=>{
-    const a=-Math.PI/2+i*2*Math.PI/N,ux=Math.cos(a),uy=Math.sin(a),c={x:cx+R*ux,y:cy+R*uy},k=r*0.4;
+  const m=Math.min(W,H),narrow=W<560,lw=narrow?84:150,top=narrow?84:96,bot=narrow?64:56,cx=W/2,cy=(top+H-bot)/2;
+  const base=Math.max(22,Math.min(54,m*0.085));
+  let r=base,Rx=0,Ry=0;
+  for(let it=0;it<4&&N>1;it++){
+    Rx=Math.max(r*1.2,W/2-r-lw);Ry=Math.max(r*1.2,(H-top-bot)/2-r);
+    let dmin=1e9;
+    for(let i=0;i<N;i++)for(let j=i+1;j<N;j++){
+      const ai=-Math.PI/2+i*2*Math.PI/N,aj=-Math.PI/2+j*2*Math.PI/N;
+      dmin=Math.min(dmin,Math.hypot(Rx*(Math.cos(ai)-Math.cos(aj)),Ry*(Math.sin(ai)-Math.sin(aj))));
+    }
+    r=Math.max(14,Math.min(base,dmin*0.34,dmin/2-16));
+  }
+  G={cx,cy,r,narrow,nodes:S.nodes.map((n,i)=>{
+    const a=-Math.PI/2+i*2*Math.PI/N,ux=Math.cos(a),uy=Math.sin(a),c={x:cx+Rx*ux,y:cy+Ry*uy},k=r*0.4;
     return {n,a,ux,uy,c,w:{x:c.x+uy*k,y:c.y-ux*k},rd:{x:c.x-uy*k,y:c.y+ux*k}};
   })};
   for(const l of S.links.values()){
@@ -432,8 +441,12 @@ function draw(){
     const lx=g.c.x+g.ux*(r+24),ly=g.c.y+g.uy*(r+24);
     ctx.textAlign=g.ux>0.35?'left':g.ux<-0.35?'right':'center';ctx.textBaseline=g.uy>0.35?'top':g.uy<-0.35?'bottom':'middle';
     const up=g.uy<-0.35;
-    ctx.fillStyle='#f4f8ff';ctx.font='600 14px "Hanken Grotesk"';ctx.fillText(n.name,lx,ly+(up?-15:0));
-    ctx.fillStyle=bad?'#ff5c8a':'#9db4cf';ctx.font='12px "Hanken Grotesk"';ctx.fillText(M+' uyg.'+(bad?` · ${bad} eşik üstü`:''),lx,ly+(up?0:16));
+    ctx.fillStyle='#f4f8ff';ctx.font='600 14px "Hanken Grotesk"';ctx.fillText(n.name,lx,ly+(up?-15*(G.narrow&&bad?2:1):0));
+    ctx.font='12px "Hanken Grotesk"';
+    if(G.narrow){
+      const L=[[M+' uyg.','#9db4cf']];if(bad)L.push([bad+' eşik üstü','#ff5c8a']);
+      L.forEach(([t,c],j)=>{ctx.fillStyle=c;ctx.fillText(t,lx,ly+(up?-(L.length-1-j)*15:16+j*15))});
+    }else{ctx.fillStyle=bad?'#ff5c8a':'#9db4cf';ctx.fillText(M+' uyg.'+(bad?` · ${bad} eşik üstü`:''),lx,ly+(up?0:16))}
     ctx.globalAlpha=1;
   }
   ctx.globalCompositeOperation='lighter';
