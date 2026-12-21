@@ -1,0 +1,64 @@
+{
+  "_comment": "selftest/mwtest.h düzenine göre. Kendi kütüphaneniz için probe/config.example.json'a bakın.",
+  "node": "n1",
+  "node_name": "Düğüm 1",
+  "message": {
+    "clock": "realtime",
+    "unit": "ns",
+    "match": { "off": 0, "type": "u32", "value": 1263813708 },
+    "fields": {
+      "topic_id":  { "off": 4,  "type": "u32" },
+      "writer_id": { "off": 8,  "type": "u32" },
+      "src_node":  { "off": 12, "type": "u32" },
+      "seq":       { "off": 16, "type": "u64" }
+    },
+    "timestamps": [
+      { "name": "app_write", "off": 24, "type": "u64" },
+      { "name": "wb_in",     "off": 32, "type": "u64" },
+      { "name": "wb_out",    "off": 40, "type": "u64" },
+      { "name": "rb_in",     "off": 48, "type": "u64" },
+      { "name": "rb_out",    "off": 56, "type": "u64" }
+    ]
+  },
+  "identity": {
+    "topic": "topic_id",
+    "writer": "writer_id",
+    "src_node": "src_node",
+    "seq": "seq",
+    "names": {
+      "topic_id":  { "1": "Track/State", "2": "Radar/Plot" },
+      "writer_id": { "7": "radar-01", "8": "nav-02" },
+      "src_node":  { "1": "n1", "2": "n2" }
+    }
+  },
+  "segments": [
+    ["app→yazıcı",     "app_write", "wb_in"],
+    ["yazıcı işleme",  "wb_in",     "wb_out"],
+    ["ağ",             "wb_out",    "rb_in"],
+    ["okuyucu kuyruk", "rb_in",     "rb_out"],
+    ["take→uygulama",  "rb_out",    "@probe"]
+  ],
+  "ui": {
+    "pub":      ["app_write", "wb_out"],
+    "transfer": ["wb_out",    "rb_in"],
+    "deliver":  ["rb_in",     "@probe"]
+  },
+  "receive_probes": [
+    {
+      "name": "mwt_take",
+      "binary": "./selftest/libmwtest.so",
+      "symbol": "mwt_take",
+      "at": "return",
+      "path": ["arg1"],
+      "retval_ok": ">0"
+    }
+  ],
+  "duration_probes": [
+    { "name": "mwt_write", "binary": "./selftest/libmwtest.so", "symbol": "mwt_write" }
+  ],
+  "kernel": {
+    "udp_ports": [7400],
+    "send_pids": { "comm": ["wbroker", "mwt_pub"] },
+    "sched": { "comm": ["mwt_sub"] }
+  }
+}

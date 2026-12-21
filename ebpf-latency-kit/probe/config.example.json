@@ -1,0 +1,74 @@
+{
+  "_comment": "Kendi kütüphaneniz için şablon. Değerleri peek.py ve find-symbols.sh çıktısına göre doldurun. '_' ile başlayan anahtarlar yok sayılır.",
+  "node": "n1",
+  "node_name": "Düğüm 1",
+  "reader_app_name": "cmdline",
+
+  "message": {
+    "_comment": "off: okuma fonksiyonunun verdiği adresten itibaren bayt ofseti. unit: gömülü timestamp birimi.",
+    "clock": "realtime",
+    "unit": "ns",
+    "_match": { "off": 0, "type": "u32", "value": 1263813708 },
+    "fields": {
+      "topic_id":  { "off": 8,  "type": "u32" },
+      "writer_id": { "off": 12, "type": "u32" },
+      "src_node":  { "off": 16, "type": "u32" },
+      "seq":       { "off": 24, "type": "u64" }
+    },
+    "timestamps": [
+      { "name": "app_write", "off": 32, "type": "u64" },
+      { "name": "wb_in",     "off": 40, "type": "u64" },
+      { "name": "wb_out",    "off": 48, "type": "u64" },
+      { "name": "rb_in",     "off": 56, "type": "u64" },
+      { "name": "rb_out",    "off": 64, "type": "u64" }
+    ]
+  },
+
+  "identity": {
+    "topic": "topic_id",
+    "writer": "writer_id",
+    "src_node": "src_node",
+    "seq": "seq",
+    "names": {
+      "topic_id":  { "1": "Track/State" },
+      "writer_id": { "1001": "radar-01" },
+      "src_node":  { "1": "n1", "2": "n2" }
+    }
+  },
+
+  "segments": [
+    ["app→yazıcı",       "app_write", "wb_in"],
+    ["yazıcı işleme",    "wb_in",     "wb_out"],
+    ["ağ",               "wb_out",    "rb_in"],
+    ["okuyucu işleme",   "rb_in",     "rb_out"],
+    ["okuyucu→uygulama", "rb_out",    "@probe"]
+  ],
+
+  "ui": {
+    "pub":      ["app_write", "wb_out"],
+    "transfer": ["wb_out",    "rb_in"],
+    "deliver":  ["rb_in",     "@probe"]
+  },
+
+  "receive_probes": [
+    {
+      "_comment": "Örnek: int take(Reader* r, Sample** out, int max). Dönüşte *out mesajı gösterir: arg1 → '*' ile bir kez işaretçi izle.",
+      "name": "reader_take",
+      "binary": "/opt/mw/lib/libmw_reader.so",
+      "symbol": "_ZN2mw6Reader4takeEPPNS_6SampleEi",
+      "at": "return",
+      "path": ["arg1", "*"],
+      "retval_ok": ">0"
+    }
+  ],
+
+  "duration_probes": [
+    { "name": "writer_write", "binary": "/opt/mw/lib/libmw_writer.so", "symbol": "mw_writer_write" }
+  ],
+
+  "kernel": {
+    "udp_ports": [7400, 7401],
+    "send_pids": { "comm": ["mw_broker_w"] },
+    "sched": { "comm": ["mw_broker_r", "myreaderapp"] }
+  }
+}
